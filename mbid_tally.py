@@ -16,16 +16,19 @@ mbid_tally.py - Tally Artist MBIDs across every MP3 under the current directory.
   Files with several MBIDs (e.g. "id1; id2") add one tally per MBID.
 * When the scan finishes you are notified and asked whether to look up the
   artist name for every MBID on MusicBrainz (via musicbrainzngs).
+* Press "r" to open a pop-up that picks a random artist with at most N tracks
+  (you choose N).
 * If a previous mbid_tally.csv exists, its names are loaded at startup and you
   are offered the choice to use them instead of calling the API. Only MBIDs
   missing from the CSV need an API lookup.
 
 Install:  pip install mutagen textual musicbrainzngs   (or run with: uv run --script mbid_tally.py)
-Keys:     m = match names    s = save to mbid_tally.csv    q = quit
+Keys:     r = random artist   m = match names   s = save to mbid_tally.csv   q = quit
 """
 
 import csv
 import os
+import random
 import re
 import time
 from collections import Counter
@@ -38,7 +41,7 @@ from textual import events, work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Footer, Header, Label, Static
+from textual.widgets import Button, DataTable, Footer, Header, Input, Label, Static
 
 IGNORE_FILE = ".ndignore"
 
@@ -155,9 +158,97 @@ def eta_text(n: int) -> str:
     return f"{mins}m {secs}s" if mins else f"{secs}s"
 
 
+class RandomArtistScreen(ModalScreen[None]):
+    """Pop-up that picks a random artist with at most N tracks."""
+
+    CSS = """
+    RandomArtistScreen { align: center middle; }
+    #rdialog {
+        width: 70;
+        height: auto;
+        padding: 1 2;
+        border: thick $accent;
+        background: $surface;
+    }
+    #rdialog Label { width: 100%; margin-bottom: 1; }
+    #rdialog Input { margin-bottom: 1; }
+    #result { width: 100%; height: auto; min-height: 5; margin-bottom: 1; }
+    #rbuttons { height: auto; align-horizontal: center; }
+    #rbuttons Button { margin: 0 2; }
+    """
+    BINDINGS = [("escape", "close", "Close")]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.last: str | None = None
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="rdialog"):
+            yield Label("[b]Random artist[/b]\nPick an artist with at most this many tracks:")
+            yield Input(
+                value=str(self.app.random_limit),
+                placeholder="Max tracks",
+                type="integer",
+                id="limit",
+            )
+            yield Static("[dim]Press Enter to pick an artist.[/dim]", id="result")
+            with Horizontal(id="rbuttons"):
+                yield Button("Pick (enter)", variant="success", id="pick")
+                yield Button("Close (esc)", id="close")
+
+    def on_mount(self) -> None:
+        self.query_one("#limit", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.pick()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "pick":
+            self.pick()
+        else:
+            self.dismiss()
+
+    def action_close(self) -> None:
+        self.dismiss()
+
+    def pick(self) -> None:
+        result = self.query_one("#result", Static)
+        raw = self.query_one("#limit", Input).value.strip()
+        if not raw.isdigit() or int(raw) < 1:
+            result.update("[red]Enter a whole number of 1 or more.[/red]")
+            return
+        limit = int(raw)
+        self.app.random_limit = limit
+
+        candidates = [m for m, n in self.app.counts.items() if n <= limit]
+        if not candidates:
+            result.update(f"No artists have {limit} or fewer tracks.")
+            return
+        if len(candidates) > 1 and self.last in candidates:
+            candidates_to_roll = [m for m in candidates if m != self.last]
+        else:
+            candidates_to_roll = candidates
+        mbid = random.choice(candidates_to_roll)
+        self.last = mbid
+
+        name = (
+            self.app.names.get(mbid)
+            or self.app.csv_names.get(mbid)
+            or "(name not matched yet, press m)"
+        )
+        tracks = self.app.counts[mbid]
+        result.update(
+            f"[b]{name}[/b]\n"
+            f"MBID:   {mbid}\n"
+            f"Tracks: {tracks}\n"
+            f"[dim]{len(candidates)} artists have {limit} or fewer tracks[/dim]"
+        )
+
+
 class MBIDTally(App):
     TITLE = "Artist MBID Tally"
     BINDINGS = [
+        ("r", "random", "Random artist"),
         ("m", "match", "Match names"),
         ("s", "save", "Save CSV"),
         ("q", "quit", "Quit"),
@@ -192,6 +283,7 @@ class MBIDTally(App):
         self._col_layout: tuple[int, int, int] | None = None
         self.csv_path = root / "mbid_tally.csv"
         self.csv_names: dict[str, str] = {}
+        self.random_limit = 5
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -306,6 +398,15 @@ class MBIDTally(App):
     def on_match_answer(self, answer: bool | None) -> None:
         if answer:
             self.start_lookup()
+
+    # ---- random artist ---------------------------------------------------
+    def action_random(self) -> None:
+        if not self.done:
+            self.notify("Wait for the scan to finish first.", severity="warning")
+        elif not self.counts:
+            self.notify("No MBIDs to pick from.", severity="warning")
+        else:
+            self.push_screen(RandomArtistScreen())
 
     # ---- MusicBrainz lookup ----------------------------------------------
     def action_match(self) -> None:

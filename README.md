@@ -11,6 +11,7 @@ A terminal UI that scans a music library for MP3 files, tallies every **Artist M
 - Live-updating table sorted by track count, with scan statistics
 - Notifies you when the scan finishes and offers to match every MBID to an artist name via [MusicBrainz](https://musicbrainz.org/)
 - Reuses names from a previous `mbid_tally.csv` instead of hitting the API, if you prefer
+- Random artist pop-up: picks a random artist with at most N tracks, where you choose N
 - Exports results to CSV
 
 ## Requirements
@@ -37,6 +38,7 @@ python /path/to/mbid_tally.py
 
 | Key | Action |
 | --- | ------ |
+| `r` | Open the random artist pop-up (after the scan has finished) |
 | `m` | Match MBIDs to artist names (after the scan has finished) |
 | `s` | Save results to `mbid_tally.csv` in the scanned directory |
 | `y` / `n` | Answer Yes / No in dialogs |
@@ -125,6 +127,18 @@ With [uv](https://docs.astral.sh/uv/) you can install a `mbid_tally` command tha
    ```
 
 Because the tool scans the directory it is run in, `cd` into the library you want to scan first. The `%*` in the wrapper passes any extra arguments through to the script.
+
+## Random artist picker
+
+Press `r` once the scan has finished to open a pop-up that picks a random artist from your tally, limited to artists with few tracks in your library. It is handy for rediscovering artists you barely own.
+
+1. Type the maximum number of tracks in the input box (a whole number of 1 or more; the default is 5). Only digits are accepted.
+2. Press `Enter` (or click **Pick**) to pick an artist who has **that many tracks or fewer**.
+3. The pop-up shows the artist's name, MBID, and track count, plus how many artists matched your limit.
+4. Press `Enter` again to re-roll. If more than one artist matches, you won't get the same artist twice in a row.
+5. Press `Esc` (or click **Close**) to go back to the table.
+
+If you haven't matched names yet (see below), the name shows as `(name not matched yet, press m)`. Names are also taken from an existing `mbid_tally.csv` when available. The pop-up remembers your last limit for the rest of the session.
 
 ## How it works
 
