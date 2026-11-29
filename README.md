@@ -1,0 +1,129 @@
+# MBID Tally
+
+A terminal UI that scans a music library for MP3 files, tallies every **Artist MBID** (MusicBrainz artist ID) found in their tags, and optionally resolves each MBID to an artist name.
+
+## Features
+
+- Recursively scans the directory it is run in for `.mp3` files
+- Skips any folder containing a `.ndignore` file (and everything beneath it)
+- Reads the Artist MBID from each file's ID3 tags and keeps a running tally
+- Handles files with multiple MBIDs (e.g. `id1; id2`) by adding one tally per MBID
+- Live-updating table sorted by track count, with scan statistics
+- Notifies you when the scan finishes and offers to match every MBID to an artist name via [MusicBrainz](https://musicbrainz.org/)
+- Reuses names from a previous `mbid_tally.csv` instead of hitting the API, if you prefer
+- Exports results to CSV
+
+## Requirements
+
+- Python 3.10 or newer
+- [`mutagen`](https://mutagen.readthedocs.io/), [`textual`](https://textual.textualize.io/), [`musicbrainzngs`](https://python-musicbrainzngs.readthedocs.io/)
+
+```bash
+pip install mutagen textual musicbrainzngs
+```
+
+If you use [uv](https://docs.astral.sh/uv/), you can skip this and run `uv run --script mbid_tally.py` instead; dependencies are installed automatically.
+
+## Usage
+
+Run the script from the directory you want to scan:
+
+```bash
+cd /path/to/music
+python /path/to/mbid_tally.py
+```
+
+### Keys
+
+| Key | Action |
+| --- | ------ |
+| `m` | Match MBIDs to artist names (after the scan has finished) |
+| `s` | Save results to `mbid_tally.csv` in the scanned directory |
+| `y` / `n` | Answer Yes / No in dialogs |
+| `q` | Quit |
+
+## Run it from anywhere on Windows (optional)
+
+With [uv](https://docs.astral.sh/uv/) you can install a `mbid_tally` command that works from any folder. The script declares its own dependencies (inline script metadata), so `uv` installs `mutagen`, `textual` and `musicbrainzngs` automatically on first run. No `pip install` needed.
+
+1. **Install uv** if you don't have it (PowerShell):
+
+   ```powershell
+   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+   ```
+
+2. **Put the script somewhere permanent**, for example `C:\Tools\mbid-tally\mbid_tally.py`.
+
+3. **Create the wrapper** (`%USERPROFILE%\bin\mbid_tally.cmd`):
+   - Create the folder if it doesn't exist: run `mkdir %USERPROFILE%\bin` in Command Prompt.
+   - Open Notepad (`Win + R` → `notepad`) and paste these two lines:
+
+     ```bat
+     @echo off
+     uv run --script "C:\Tools\mbid-tally\mbid_tally.py" %*
+     ```
+
+   - Save it with **Save as type: All Files (`*.*`)** and the name `mbid_tally.cmd` inside `%USERPROFILE%\bin`. Adjust the path to wherever you put the script. If you saved it under a different name (for example `main.py`), use that name instead.
+
+4. **Add the folder to your `PATH`:**
+   - Press Win, search `env`, and open **Edit environment variables for your account**.
+   - Select the user `Path` variable, click **Edit**, then **New**, and add `%USERPROFILE%\bin`.
+   - Click **OK** twice.
+
+5. **Restart and run:** close all open terminal and editor windows, open a new terminal in your music folder, and run:
+
+   ```bat
+   mbid_tally
+   ```
+
+Because the tool scans the directory it is run in, `cd` into the library you want to scan first. The `%*` in the wrapper passes any extra arguments through to the script.
+
+## How it works
+
+### Scanning
+
+The script walks the current directory. If a folder contains a file named `.ndignore`, that folder and all of its subfolders are skipped (matching how Navidrome treats the file). The status bar shows MP3s scanned, files with and without an MBID, read errors, ignored folders, and unique MBIDs found.
+
+### Tag reading
+
+MBIDs are read from the ID3 `TXXX` frame called `MusicBrainz Artist Id`, which is what MusicBrainz Picard, Mp3tag and Navidrome use. These alternate names are also accepted (case-insensitive): `MUSICBRAINZ_ARTISTID`, `MusicBrainz ArtistId`, `Artist MBID`, `ARTIST_MBID`.
+
+MBIDs are extracted with a UUID pattern rather than by splitting on a specific separator, so values separated by `;`, `/`, `,` or null bytes all work. If the same MBID appears more than once in a single file, it is counted once for that file.
+
+If your files store the MBID under a different frame name, add it to `MBID_DESCS` near the top of the script.
+
+### Matching names
+
+When the scan completes you are asked whether to match every MBID to an artist name.
+
+- **MusicBrainz API:** Each MBID is looked up with `musicbrainzngs`, starting with the most frequent artists. Lookups are rate-limited to 1 request per second (MusicBrainz's limit), so expect roughly one second per unique MBID. Network errors are retried up to 3 times. Results show as the artist name (with disambiguation in parentheses when available), `(not found)` for a 404, or `(error: ...)` for other failures.
+- **Existing CSV:** If `mbid_tally.csv` exists in the scanned directory, its names are loaded at startup. When matching, you are asked whether to use the CSV instead of the API. If some MBIDs are missing from the CSV, you are then asked whether to look up just those on MusicBrainz.
+
+Blank names and failed lookups (anything starting with `(`) in an existing CSV are ignored, so they will be retried through the API.
+
+### CSV format
+
+Pressing `s` writes `mbid_tally.csv`:
+
+```csv
+artist_mbid,artist_name,tracks
+b16c0872-31a7-4db9-8569-0e3146fcecfc,Example Artist,12
+```
+
+Saving before matching does not wipe names from an existing CSV; known names are carried over.
+
+## Configuration
+
+Settings are constants near the top of `mbid_tally.py`:
+
+| Constant | Purpose |
+| -------- | ------- |
+| `IGNORE_FILE` | Name of the file that marks a folder to skip (default `.ndignore`) |
+| `MBID_DESCS` | ID3 `TXXX` descriptions treated as the Artist MBID |
+| `APP_NAME`, `APP_VERSION`, `APP_CONTACT` | User agent sent to MusicBrainz. Set `APP_CONTACT` to your own email or URL, as MusicBrainz requests |
+
+## Limitations
+
+- Only `.mp3` files with ID3 tags are scanned. FLAC, M4A, Ogg and other formats are not supported.
+- Only the MBID tags listed above are read. Track, album and release MBIDs are ignored.
+- Name matching needs an internet connection unless every MBID is already in the CSV.
