@@ -42,7 +42,55 @@ python /path/to/mbid_tally.py
 | `y` / `n` | Answer Yes / No in dialogs |
 | `q` | Quit |
 
-## Run it from anywhere on Windows (optional)
+## Install on Windows with the installer (recommended)
+
+`install.bat` automates everything in the manual steps below, so you can run `mbid_tally` from any folder. It needs no administrator rights.
+
+1. Download `install.bat` and `mbid_tally.py` into the **same folder**.
+2. Double-click `install.bat`, or run it from a terminal:
+
+   ```bat
+   install.bat
+   ```
+
+   To install the script somewhere other than the default `C:\Tools\mbid-tally`, pass a folder:
+
+   ```bat
+   install.bat "D:\Apps\mbid-tally"
+   ```
+
+3. Wait for it to report `Done!`, then **close all open terminal and editor windows**.
+4. Open a new terminal in the music folder you want to scan and run:
+
+   ```bat
+   mbid_tally
+   ```
+
+### What the installer does
+
+1. Checks that `mbid_tally.py` is next to `install.bat`.
+2. Installs [uv](https://docs.astral.sh/uv/) if it isn't already installed.
+3. Copies `mbid_tally.py` to `C:\Tools\mbid-tally` (or the folder you passed).
+4. Pre-downloads the dependencies (`mutagen`, `textual`, `musicbrainzngs`) so the first run starts quickly.
+5. Creates the wrapper `%USERPROFILE%\bin\mbid_tally.cmd`.
+6. Adds `%USERPROFILE%\bin` to your user `Path`, unless it is already there. Existing `Path` entries are left untouched.
+
+The installer is safe to re-run. To update to a new version of the script, replace `mbid_tally.py` next to `install.bat` and run the installer again.
+
+### Troubleshooting
+
+- **`mbid_tally` is not recognized:** close every terminal and editor window and open a new one. If it still isn't found, sign out and back in so Windows reloads the environment.
+- **Could not create `C:\Tools`:** run the installer with another folder, for example `install.bat "%USERPROFILE%\Tools\mbid-tally"`.
+- **uv was installed but isn't found:** open a new terminal and run `install.bat` again.
+- **Avoid parentheses in the install folder path.** Folders like `C:\Program Files (x86)` can break batch scripts.
+
+### Uninstall
+
+Delete `%USERPROFILE%\bin\mbid_tally.cmd` and the install folder (`C:\Tools\mbid-tally` by default). If you no longer need it, also remove `%USERPROFILE%\bin` from your user `Path` in **Edit environment variables for your account**.
+
+## Manual setup on Windows (optional)
+
+Prefer to do it by hand, or want to see what the installer does? These are the equivalent manual steps.
 
 With [uv](https://docs.astral.sh/uv/) you can install a `mbid_tally` command that works from any folder. The script declares its own dependencies (inline script metadata), so `uv` installs `mutagen`, `textual` and `musicbrainzngs` automatically on first run. No `pip install` needed.
 
