@@ -21,8 +21,9 @@ mbid_tally.py - Tally Artist MBIDs across every MP3 under the current directory.
 * Press "g" to fill a folder with Obsidian-style markdown notes: one note per
   song and one per artist, laid out as <folder>/<artist-mbid>/<song>.md
   (songs with several artists go in <mbid1>,<mbid2>/). Artist names must be
-  matched first. An option names folders and artist notes after the artist's
-  name instead of the MBID.
+  matched first. Options name folders and artist notes after the artist's
+  name instead of the MBID, and write .obsidian/graph.json with a random
+  graph color group per artist.
 * If a previous mbid_tally.csv exists, its names are loaded at startup and you
   are offered the choice to use them instead of calling the API. Only MBIDs
   missing from the CSV need an API lookup.
@@ -31,6 +32,7 @@ Install:  pip install mutagen textual musicbrainzngs   (or run with: uv run --sc
 Keys:     r = random artist   g = generate notes   m = match names   s = save CSV   q = quit
 """
 
+import colorsys
 import csv
 import json
 import os
@@ -153,6 +155,99 @@ def link_alias(text: str) -> str:
     return " ".join(re.sub(r"[|\[\]]", " ", text).split())
 
 
+# Defaults for a new .obsidian/graph.json (colorGroups is filled in per artist).
+GRAPH_DEFAULTS = {
+    "collapse-filter": True,
+    "search": "",
+    "showTags": False,
+    "showAttachments": False,
+    "hideUnresolved": False,
+    "showOrphans": True,
+    "collapse-color-groups": False,
+    "colorGroups": [],
+    "collapse-display": True,
+    "showArrow": False,
+    "textFadeMultiplier": 0,
+    "nodeSizeMultiplier": 1,
+    "lineSizeMultiplier": 1,
+    "collapse-forces": True,
+    "centerStrength": 0.344390243902439,
+    "repelStrength": 10,
+    "linkStrength": 1,
+    "linkDistance": 250,
+    "scale": 0.04231590268975835,
+    "close": False,
+}
+
+
+def graph_query(key: str, value: str) -> str:
+    """Obsidian property search, e.g. ["artist-name":Beartooth] or ["artist-name":"Two Words"]."""
+    if not re.fullmatch(r"[\w.\-]+", value):
+        value = f'"{value}"'
+    return f'["{key}":{value}]'
+
+
+def random_colors(n: int, rng: random.Random) -> list[int]:
+    """n vivid, well-separated random colors as Obsidian RGB integers."""
+    start = rng.random()
+    colors = []
+    for i in range(n):
+        hue = (start + i * 0.618033988749895) % 1.0  # golden-ratio hue spacing
+        r, g, b = colorsys.hsv_to_rgb(hue, rng.uniform(0.55, 0.9), rng.uniform(0.8, 1.0))
+        colors.append((round(r * 255) << 16) | (round(g * 255) << 8) | round(b * 255))
+    return colors
+
+
+def write_graph_config(dest: Path, artists: dict[str, str], rng=None) -> tuple[str, int]:
+    """
+    Create or update dest/.obsidian/graph.json with one color group per artist.
+    An existing file keeps all its other settings; its colorGroups are replaced
+    with the new per-artist groups. Returns (status, group_count) where status is
+    "created", "updated" or "invalid" (existing file isn't valid JSON, untouched).
+    """
+    rng = rng or random.Random()
+    clean = {m: " ".join(n.split()) for m, n in artists.items()}
+    name_counts = Counter(n.lower() for n in clean.values())
+
+    entries = []  # (name, query, sort length)
+    for mbid, name in sorted(clean.items(), key=lambda kv: (kv[1].lower(), kv[0])):
+        if not name or '"' in name or name_counts[name.lower()] > 1:
+            # Names that can't be quoted safely or aren't unique: match by MBID.
+            entries.append((name, graph_query("artist-mbid", mbid), 0))
+        else:
+            entries.append((name, graph_query("artist-name", name), len(name)))
+
+    colors = random_colors(len(entries), rng)
+    groups = [
+        {"query": query, "color": {"a": 1, "rgb": rgb}}
+        for (_, query, _), rgb in zip(entries, colors)
+    ]
+    # Obsidian colors a node with the first group it matches and property
+    # searches are substring matches, so list longer names first ("Beartooth"
+    # before "Bear").
+    order = sorted(range(len(entries)), key=lambda i: (-entries[i][2], i))
+    groups = [groups[i] for i in order]
+
+    path = dest / ".obsidian" / "graph.json"
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("not an object")
+        except (ValueError, OSError):
+            return "invalid", 0
+        data["colorGroups"] = groups
+        status, added = "updated", len(groups)
+    else:
+        data = dict(GRAPH_DEFAULTS)
+        data["colorGroups"] = groups
+        status, added = "created", len(groups)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    return status, added
+
+
 def artist_labels(mbids, name_of, use_names: bool) -> dict[str, str]:
     """
     Map each MBID to the label used for its folder and artist note: the MBID
@@ -172,7 +267,12 @@ def artist_labels(mbids, name_of, use_names: bool) -> dict[str, str]:
 
 
 def build_vault(
-    dest: Path, files, name_of, progress=None, use_names: bool = False
+    dest: Path,
+    files,
+    name_of,
+    progress=None,
+    use_names: bool = False,
+    graph: bool = False,
 ) -> Counter:
     """
     Write Obsidian notes under dest:
@@ -181,7 +281,8 @@ def build_vault(
         dest/<label1>,<label2>/<song>.md     song by several artists
     where <label> is the artist MBID, or the artist name when use_names is set.
     files: list of (relative mp3 path, [mbids]); name_of: mbid -> artist name.
-    Existing files are never overwritten. Returns a Counter of statistics.
+    Existing files are never overwritten (except that graph=True replaces the color
+    groups in an existing .obsidian/graph.json). Returns a Counter of statistics.
     """
     stats: Counter = Counter()
     dest.mkdir(parents=True, exist_ok=True)
@@ -259,6 +360,11 @@ def build_vault(
         label = labels[mbid]
         folders.add(label)
         write_new(dest / label / f"{label}.md", text, "artists")
+
+    if graph:
+        status, added = write_graph_config(dest, {m: name_of(m) for m in labels})
+        stats[f"graph_{status}"] = 1
+        stats["graph_groups"] = added
 
     stats["folders"] = len(folders)
     return stats
@@ -426,12 +532,16 @@ class GenerateScreen(ModalScreen[None]):
     }
     #gdialog Label { width: 100%; margin-bottom: 1; }
     #gdialog Input { margin-bottom: 1; }
-    #use_names { border: none; height: 1; padding: 0; margin-bottom: 1; }
+    #use_names, #graph { border: none; height: 1; padding: 0; margin-bottom: 1; }
     #gresult { width: 100%; height: auto; min-height: 6; margin-bottom: 1; }
     #gbuttons { height: auto; align-horizontal: center; }
     #gbuttons Button { margin: 0 2; }
     """
-    BINDINGS = [("escape", "close", "Close"), ("f2", "toggle_names", "Names/MBID")]
+    BINDINGS = [
+        ("escape", "close", "Close"),
+        ("f2", "toggle_names", "Names/MBID"),
+        ("f3", "toggle_graph", "Graph colors"),
+    ]
 
     def __init__(self, names: dict[str, str]) -> None:
         super().__init__()
@@ -455,6 +565,11 @@ class GenerateScreen(ModalScreen[None]):
                 "Name folders and artist notes after the artist (F2)",
                 value=self.app.vault_use_names,
                 id="use_names",
+            )
+            yield Checkbox(
+                "Also write .obsidian/graph.json with a color per artist (F3)",
+                value=self.app.vault_graph,
+                id="graph",
             )
             yield Static(
                 f"{len(self.app.files)} songs, {len(self.names)} artists.\n"
@@ -484,6 +599,10 @@ class GenerateScreen(ModalScreen[None]):
         box = self.query_one("#use_names", Checkbox)
         box.value = not box.value
 
+    def action_toggle_graph(self) -> None:
+        box = self.query_one("#graph", Checkbox)
+        box.value = not box.value
+
     def start(self) -> None:
         if self.busy:
             return
@@ -504,10 +623,12 @@ class GenerateScreen(ModalScreen[None]):
         use_names = self.query_one("#use_names", Checkbox).value
         self.app.vault_dir = dest
         self.app.vault_use_names = use_names
-        self.run_build(dest, use_names)
+        graph = self.query_one("#graph", Checkbox).value
+        self.app.vault_graph = graph
+        self.run_build(dest, use_names, graph)
 
     @work(thread=True, exclusive=True, group="vault")
-    def run_build(self, dest: Path, use_names: bool) -> None:
+    def run_build(self, dest: Path, use_names: bool, graph: bool) -> None:
         def progress(done: int, total: int) -> None:
             self.app.call_from_thread(
                 self.query_one("#gresult", Static).update,
@@ -516,7 +637,12 @@ class GenerateScreen(ModalScreen[None]):
 
         try:
             stats = build_vault(
-                dest, list(self.app.files), self.names.__getitem__, progress, use_names
+                dest,
+                list(self.app.files),
+                self.names.__getitem__,
+                progress,
+                use_names,
+                graph,
             )
         except OSError as e:
             self.app.call_from_thread(self.finish, dest, None, str(e))
@@ -536,6 +662,12 @@ class GenerateScreen(ModalScreen[None]):
             f"Artist notes: {stats['artists_created']} created, {stats['artists_skipped']} skipped",
             f"Folders:      {stats['folders']}",
         ]
+        if stats["graph_created"]:
+            lines.append(f"graph.json:   created ({stats['graph_groups']} color groups)")
+        elif stats["graph_updated"]:
+            lines.append(f"graph.json:   updated ({stats['graph_groups']} color groups replaced)")
+        elif stats["graph_invalid"]:
+            lines.append("[yellow]graph.json isn't valid JSON, so it was left untouched.[/yellow]")
         if stats["folders_trimmed"]:
             lines.append(
                 f"[yellow]{stats['folders_trimmed']} multi-artist folder names were "
@@ -589,6 +721,7 @@ class MBIDTally(App):
         self.files: list[tuple[str, list[str]]] = []
         self.vault_dir = root / "mbid_vault"
         self.vault_use_names = False
+        self.vault_graph = False
 
     def compose(self) -> ComposeResult:
         yield Header()

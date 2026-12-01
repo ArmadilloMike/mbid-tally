@@ -12,7 +12,7 @@ A terminal UI that scans a music library for MP3 files, tallies every **Artist M
 - Notifies you when the scan finishes and offers to match every MBID to an artist name via [MusicBrainz](https://musicbrainz.org/)
 - Reuses names from a previous `mbid_tally.csv` instead of hitting the API, if you prefer
 - Random artist pop-up: picks a random artist with at most N tracks, where you choose N
-- Generates an Obsidian-style folder of markdown notes: one note per song and one per artist
+- Generates an Obsidian-style folder of markdown notes: one note per song and one per artist, optionally with a graph view color group per artist
 - Exports results to CSV
 
 ## Requirements
@@ -149,7 +149,8 @@ Press `g` once the scan has finished and artist names are matched to fill a fold
 1. Press `g`. If some artists have no name yet, you are asked whether to match names first. Press `g` again when matching finishes. Names already loaded from `mbid_tally.csv` count as matched.
 2. Type the destination folder (default: `mbid_vault` inside the scanned folder; relative paths are relative to the scanned folder).
 3. Optionally tick **Name folders and artist notes after the artist** (`F2` toggles it, or `Tab` to the checkbox and press `Space`). By default folders and artist notes are named by MBID.
-4. Press `Enter` or click **Generate**. A summary shows how many notes and folders were created or skipped. The dialog remembers your folder and checkbox choice for the rest of the session.
+4. Optionally tick **Also write .obsidian/graph.json with a color per artist** (`F3` toggles it). See [Graph colors](#graph-colors).
+5. Press `Enter` or click **Generate**. A summary shows how many notes and folders were created or skipped. The dialog remembers your folder and checkbox choices for the rest of the session.
 
 ### Folder layout
 
@@ -211,9 +212,33 @@ Artist MBID: id1
 * [[Song file name]]
 ```
 
+### Graph colors
+
+With **Also write .obsidian/graph.json** ticked, the generator creates `<destination>/.obsidian/graph.json` so Obsidian's graph view colors every artist's notes differently. Each artist gets one color group with a random color; hues are spread around the color wheel so groups stay distinguishable.
+
+```json
+{
+  "colorGroups": [
+    {
+      "query": "[\"artist-name\":Beartooth]",
+      "color": { "a": 1, "rgb": 14701138 }
+    }
+  ]
+}
+```
+
+A new file also contains the usual graph settings (filters, forces, display options), taken from the `GRAPH_DEFAULTS` constant in `mbid_tally.py`. Edit that constant to change them.
+
+- **Existing graph.json:** the file's `colorGroups` are replaced with the new per-artist groups, so any groups you added by hand are lost. All other settings in the file are kept. Re-running picks fresh random colors. If the existing file isn't valid JSON, it is left alone and the summary says so.
+- **Closed brackets:** queries are written as `["artist-name":Name]` with the closing `]`. Names with spaces or punctuation are quoted, for example `["artist-name":"Two Words"]`.
+- **MBID fallback:** if an artist's name contains a double quote, or two artists share a name, that artist's group matches on `["artist-mbid":...]` instead, so groups never collapse into each other.
+- **Group order:** Obsidian colors a node with the first group it matches, and property searches match substrings. Groups are therefore listed with longer names first, so `Beartooth` notes aren't colored as `Bear`.
+- **Which notes are colored:** every song and artist note whose front matter lists the artist. A song with several artists takes the color of the first matching group.
+- Obsidian reads `graph.json` when it opens the vault. If the vault is already open, close and reopen it to see the colors.
+
 ### Details
 
-- **Existing files are never overwritten**, so it is safe to point it at a vault you already edit. Re-running fills in only what is missing. Notes already on disk are not updated, for example when you add songs later.
+- **Existing notes are never overwritten**, so it is safe to point it at a vault you already edit. Re-running fills in only what is missing. Notes already on disk are not updated, for example when you add songs later. The one file that can change is `.obsidian/graph.json`, and only when you tick the graph option, which replaces its color groups.
 - **Unresolved artists:** if MusicBrainz couldn't find some artists, you are offered the choice to use their MBID as the name. Choose No and press `m` to retry matching instead.
 - **Unique note names:** note names are unique across the whole vault so plain `[[links]]` resolve. If two songs share a file name (for example `01 Intro.mp3` in different albums), the later ones become `01 Intro (2)`, `01 Intro (3)` and so on.
 - **Artists with the same name:** in name mode, if two artists share a name (after cleaning), each gets the first 8 characters of its MBID appended, for example `Artist One (b16c0872)`, so their folders and notes stay separate.
