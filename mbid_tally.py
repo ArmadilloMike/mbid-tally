@@ -18,15 +18,20 @@ mbid_tally.py - Tally Artist MBIDs across every MP3 under the current directory.
   artist name for every MBID on MusicBrainz (via musicbrainzngs).
 * Press "r" to open a pop-up that picks a random artist with at most N tracks
   (you choose N).
+* Press "g" to fill a folder with Obsidian-style markdown notes: one note per
+  song and one per artist, laid out as <folder>/<artist-mbid>/<song>.md
+  (songs with several artists go in <mbid1>,<mbid2>/). Artist names must be
+  matched first.
 * If a previous mbid_tally.csv exists, its names are loaded at startup and you
   are offered the choice to use them instead of calling the API. Only MBIDs
   missing from the CSV need an API lookup.
 
 Install:  pip install mutagen textual musicbrainzngs   (or run with: uv run --script mbid_tally.py)
-Keys:     r = random artist   m = match names   s = save to mbid_tally.csv   q = quit
+Keys:     r = random artist   g = generate notes   m = match names   s = save CSV   q = quit
 """
 
 import csv
+import json
 import os
 import random
 import re
@@ -95,6 +100,129 @@ def load_csv_names(path: Path) -> dict[str, str]:
     except (OSError, csv.Error, UnicodeDecodeError):
         pass
     return names
+
+
+INVALID_NAME_CHARS = re.compile(r'[\\/:*?"<>|#^\[\]\x00-\x1f]')
+WINDOWS_RESERVED = {"con", "prn", "aux", "nul"} | {f"com{i}" for i in range(1, 10)} | {
+    f"lpt{i}" for i in range(1, 10)
+}
+MAX_FOLDER_LEN = 200  # stay well under the 255-char limit for one path component
+
+
+def safe_name(text: str) -> str:
+    """Make text safe as a note/file name on Windows, macOS, Linux and Obsidian."""
+    text = INVALID_NAME_CHARS.sub("_", text).strip().rstrip(". ")
+    if not text:
+        return "untitled"
+    if text.lower() in WINDOWS_RESERVED:
+        text += "_"
+    return text
+
+
+def yaml_str(value: str) -> str:
+    """Quote a YAML scalar only when it needs it."""
+    value = " ".join(value.split())
+    plain = re.fullmatch(r"[^\W_][\w .()/+&\-]*", value) is not None
+    risky = (
+        value.lower() in {"true", "false", "null", "yes", "no", "on", "off", "~"}
+        or re.fullmatch(r"[\d.+\-eE_]+", value) is not None
+        or value != value.strip()
+        or value.endswith(":")
+    )
+    if plain and not risky:
+        return value
+    return json.dumps(value, ensure_ascii=False)
+
+
+def yaml_list(key: str, items: list[str]) -> str:
+    return f"{key}:\n" + "".join(f"  - {yaml_str(i)}\n" for i in items)
+
+
+def link_alias(text: str) -> str:
+    """Make text safe for use as the alias part of an [[id|alias]] wikilink."""
+    return " ".join(re.sub(r"[|\[\]]", " ", text).split())
+
+
+def build_vault(dest: Path, files, name_of, progress=None) -> Counter:
+    """
+    Write Obsidian notes under dest:
+        dest/<mbid>/<mbid>.md              artist note
+        dest/<mbid>/<song>.md              song by one artist
+        dest/<mbid1>,<mbid2>/<song>.md     song by several artists
+    files: list of (relative mp3 path, [mbids]); name_of: mbid -> artist name.
+    Existing files are never overwritten. Returns a Counter of statistics.
+    """
+    stats: Counter = Counter()
+    dest.mkdir(parents=True, exist_ok=True)
+
+    # Note names must be unique across the vault so plain [[links]] resolve.
+    used = {m.lower() for _, mbids in files for m in mbids}
+    artist_songs: dict[str, list[str]] = {}
+    folders: set[str] = set()
+
+    def write_new(path: Path, text: str, kind: str) -> None:
+        if path.exists():
+            stats[f"{kind}_skipped"] += 1
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+        stats[f"{kind}_created"] += 1
+
+    total = len(files)
+    for i, (relpath, mbids) in enumerate(files, 1):
+        base = safe_name(Path(relpath).stem)
+        note = base
+        n = 2
+        while note.lower() in used:
+            note = f"{base} ({n})"
+            n += 1
+        used.add(note.lower())
+
+        # Folder name: the song's MBIDs joined by commas (trimmed if too long).
+        keep: list[str] = []
+        for m in mbids:
+            if keep and len(",".join(keep + [m])) > MAX_FOLDER_LEN:
+                break
+            keep.append(m)
+        if len(keep) < len(mbids):
+            stats["folders_trimmed"] += 1
+        folder = ",".join(keep)
+        folders.add(folder)
+
+        names = [name_of(m) for m in mbids]
+        text = (
+            "---\n"
+            + yaml_list("artist-mbid", mbids)
+            + yaml_list("artist-name", names)
+            + "---\n"
+            + "Artist MBID(s): " + "; ".join(f"[[{m}]]" for m in mbids) + "\n"
+            + "Artist Name(s): "
+            + "; ".join(f"[[{m}|{link_alias(nm)}]]" for m, nm in zip(mbids, names))
+            + "\n"
+        )
+        write_new(dest / folder / f"{note}.md", text, "songs")
+        for m in mbids:
+            artist_songs.setdefault(m, []).append(note)
+        if progress and (i % 100 == 0 or i == total):
+            progress(i, total)
+
+    for mbid, songs in artist_songs.items():
+        name = name_of(mbid)
+        text = (
+            "---\n"
+            + yaml_list("artist-mbid", [mbid])
+            + yaml_list("artist-name", [name])
+            + "---\n"
+            + f"Artist Name: {' '.join(name.split())}\n"
+            + f"Artist MBID: {mbid}\n"
+            + "## Songs:\n"
+            + "".join(f"* [[{s}]]\n" for s in sorted(songs, key=str.lower))
+        )
+        folders.add(mbid)
+        write_new(dest / mbid / f"{mbid}.md", text, "artists")
+
+    stats["folders"] = len(folders)
+    return stats
 
 
 def lookup_artist_name(mbid: str) -> str:
@@ -245,10 +373,131 @@ class RandomArtistScreen(ModalScreen[None]):
         )
 
 
+class GenerateScreen(ModalScreen[None]):
+    """Pop-up that fills a folder with Obsidian notes for every song and artist."""
+
+    CSS = """
+    GenerateScreen { align: center middle; }
+    #gdialog {
+        width: 78;
+        height: auto;
+        padding: 1 2;
+        border: thick $accent;
+        background: $surface;
+    }
+    #gdialog Label { width: 100%; margin-bottom: 1; }
+    #gdialog Input { margin-bottom: 1; }
+    #gresult { width: 100%; height: auto; min-height: 6; margin-bottom: 1; }
+    #gbuttons { height: auto; align-horizontal: center; }
+    #gbuttons Button { margin: 0 2; }
+    """
+    BINDINGS = [("escape", "close", "Close")]
+
+    def __init__(self, names: dict[str, str]) -> None:
+        super().__init__()
+        self.names = names
+        self.busy = False
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="gdialog"):
+            yield Label(
+                "[b]Generate Obsidian notes[/b]\n"
+                "One note per song and one per artist, laid out as\n"
+                "[dim]<folder>/<artist-mbid>/<song>.md[/dim]"
+            )
+            yield Label("Destination folder:")
+            yield Input(
+                value=str(self.app.vault_dir),
+                placeholder="Folder to fill with notes",
+                id="dest",
+            )
+            yield Static(
+                f"{len(self.app.files)} songs, {len(self.names)} artists.\n"
+                "[dim]Existing files are never overwritten.[/dim]",
+                id="gresult",
+            )
+            with Horizontal(id="gbuttons"):
+                yield Button("Generate (enter)", variant="success", id="go")
+                yield Button("Close (esc)", id="close")
+
+    def on_mount(self) -> None:
+        self.query_one("#dest", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.start()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "go":
+            self.start()
+        else:
+            self.dismiss()
+
+    def action_close(self) -> None:
+        self.dismiss()
+
+    def start(self) -> None:
+        if self.busy:
+            return
+        result = self.query_one("#gresult", Static)
+        raw = self.query_one("#dest", Input).value.strip().strip('"')
+        if not raw:
+            result.update("[red]Enter a destination folder.[/red]")
+            return
+        dest = Path(raw).expanduser()
+        if not dest.is_absolute():
+            dest = self.app.root / dest
+        if dest.exists() and not dest.is_dir():
+            result.update("[red]That path is a file, not a folder.[/red]")
+            return
+        self.busy = True
+        self.query_one("#go", Button).disabled = True
+        result.update("Working...")
+        self.app.vault_dir = dest
+        self.run_build(dest)
+
+    @work(thread=True, exclusive=True, group="vault")
+    def run_build(self, dest: Path) -> None:
+        def progress(done: int, total: int) -> None:
+            self.app.call_from_thread(
+                self.query_one("#gresult", Static).update,
+                f"Working... {done}/{total} songs",
+            )
+
+        try:
+            stats = build_vault(dest, list(self.app.files), self.names.__getitem__, progress)
+        except OSError as e:
+            self.app.call_from_thread(self.finish, dest, None, str(e))
+            return
+        self.app.call_from_thread(self.finish, dest, stats, None)
+
+    def finish(self, dest: Path, stats: Counter | None, error: str | None) -> None:
+        self.busy = False
+        self.query_one("#go", Button).disabled = False
+        result = self.query_one("#gresult", Static)
+        if error or stats is None:
+            result.update(f"[red]Failed:[/red] {error}")
+            return
+        lines = [
+            "[green]Done.[/green]",
+            f"Song notes:   {stats['songs_created']} created, {stats['songs_skipped']} skipped",
+            f"Artist notes: {stats['artists_created']} created, {stats['artists_skipped']} skipped",
+            f"Folders:      {stats['folders']}",
+        ]
+        if stats["folders_trimmed"]:
+            lines.append(
+                f"[yellow]{stats['folders_trimmed']} multi-artist folder names were "
+                f"shortened to fit path limits.[/yellow]"
+            )
+        lines.append(f"[dim]{dest}[/dim]")
+        result.update("\n".join(lines))
+        self.app.bell()
+
+
 class MBIDTally(App):
     TITLE = "Artist MBID Tally"
     BINDINGS = [
         ("r", "random", "Random artist"),
+        ("g", "generate", "Generate notes"),
         ("m", "match", "Match names"),
         ("s", "save", "Save CSV"),
         ("q", "quit", "Quit"),
@@ -284,6 +533,8 @@ class MBIDTally(App):
         self.csv_path = root / "mbid_tally.csv"
         self.csv_names: dict[str, str] = {}
         self.random_limit = 5
+        self.files: list[tuple[str, list[str]]] = []
+        self.vault_dir = root / "mbid_vault"
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -352,6 +603,7 @@ class MBIDTally(App):
                     self.stats["errors"] += 1
                     continue
                 if mbids:
+                    self.files.append((self.current, mbids))
                     self.stats["with_mbid"] += 1
                     for mbid in mbids:
                         self.counts[mbid] += 1
@@ -399,6 +651,63 @@ class MBIDTally(App):
         if answer:
             self.start_lookup()
 
+    # ---- names -------------------------------------------------------------
+    def api_name(self, mbid: str) -> str | None:
+        """A real name from a MusicBrainz lookup (not a '(not found)' marker)."""
+        name = self.names.get(mbid)
+        return name if name and not name.startswith("(") else None
+
+    def best_name(self, mbid: str) -> str | None:
+        return self.api_name(mbid) or self.csv_names.get(mbid)
+
+    # ---- generate notes ----------------------------------------------------
+    def action_generate(self) -> None:
+        if not self.done:
+            self.notify("Wait for the scan to finish first.", severity="warning")
+            return
+        if self.lookup_running:
+            self.notify("Name matching is still running.", severity="warning")
+            return
+        if not self.files:
+            self.notify("No MBIDs to write notes for.", severity="warning")
+            return
+
+        mbids = list(self.counts)
+        missing = [m for m in mbids if not self.best_name(m)]
+        if not missing:
+            self.open_generate({m: self.best_name(m) for m in mbids})
+            return
+
+        unattempted = [m for m in missing if m not in self.names]
+        if unattempted:
+            self.push_screen(
+                ConfirmScreen(
+                    f"[b]{len(unattempted)}[/b] of {len(mbids)} artists don't have names yet.\n\n"
+                    f"Match names first?\n"
+                    f"[dim]Press g again when matching finishes.[/dim]"
+                ),
+                lambda yes: self.start_lookup() if yes else None,
+            )
+            return
+
+        # Everything was tried but some artists could not be resolved.
+        self.push_screen(
+            ConfirmScreen(
+                f"{len(missing)} artists couldn't be resolved on MusicBrainz "
+                f"(not found or network error).\n\n"
+                f"Use their MBID as the name for those?\n"
+                f"[dim]Choose No, then press m to retry matching.[/dim]"
+            ),
+            lambda yes: self.open_generate(
+                {m: self.best_name(m) or m for m in mbids}
+            )
+            if yes
+            else None,
+        )
+
+    def open_generate(self, names: dict[str, str]) -> None:
+        self.push_screen(GenerateScreen(names))
+
     # ---- random artist ---------------------------------------------------
     def action_random(self) -> None:
         if not self.done:
@@ -420,7 +729,7 @@ class MBIDTally(App):
             self.start_lookup()
 
     def start_lookup(self) -> None:
-        todo = [m for m, _ in self.counts.most_common() if m not in self.names]
+        todo = [m for m, _ in self.counts.most_common() if not self.api_name(m)]
         if not todo:
             self.notify("All names already matched.")
             return

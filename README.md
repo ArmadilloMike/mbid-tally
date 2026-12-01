@@ -12,6 +12,7 @@ A terminal UI that scans a music library for MP3 files, tallies every **Artist M
 - Notifies you when the scan finishes and offers to match every MBID to an artist name via [MusicBrainz](https://musicbrainz.org/)
 - Reuses names from a previous `mbid_tally.csv` instead of hitting the API, if you prefer
 - Random artist pop-up: picks a random artist with at most N tracks, where you choose N
+- Generates an Obsidian-style folder of markdown notes: one note per song and one per artist
 - Exports results to CSV
 
 ## Requirements
@@ -39,6 +40,7 @@ python /path/to/mbid_tally.py
 | Key | Action |
 | --- | ------ |
 | `r` | Open the random artist pop-up (after the scan has finished) |
+| `g` | Generate markdown notes into a folder (after the scan, with names matched) |
 | `m` | Match MBIDs to artist names (after the scan has finished) |
 | `s` | Save results to `mbid_tally.csv` in the scanned directory |
 | `y` / `n` | Answer Yes / No in dialogs |
@@ -139,6 +141,69 @@ Press `r` once the scan has finished to open a pop-up that picks a random artist
 5. Press `Esc` (or click **Close**) to go back to the table.
 
 If you haven't matched names yet (see below), the name shows as `(name not matched yet, press m)`. Names are also taken from an existing `mbid_tally.csv` when available. The pop-up remembers your last limit for the rest of the session.
+
+## Generate Obsidian notes
+
+Press `g` once the scan has finished and artist names are matched to fill a folder with markdown notes, ready to open as an [Obsidian](https://obsidian.md/) vault.
+
+1. Press `g`. If some artists have no name yet, you are asked whether to match names first. Press `g` again when matching finishes. Names already loaded from `mbid_tally.csv` count as matched.
+2. Type the destination folder (default: `mbid_vault` inside the scanned folder; relative paths are relative to the scanned folder).
+3. Press `Enter` or click **Generate**. A summary shows how many notes and folders were created or skipped.
+
+### Folder layout
+
+```
+<destination>/
+├── <artist-mbid>/
+│   ├── <artist-mbid>.md          artist note
+│   └── <song name>.md            song note (one artist)
+└── <artist1-mbid>,<artist2-mbid>/
+    └── <song name>.md            song note (several artists)
+```
+
+- Each artist gets a folder named by MBID containing an artist note named by MBID.
+- Songs with one artist go in that artist's folder. Songs with several artists go in a folder named by all their MBIDs joined with commas, in tag order. Artist notes for those artists still live in their own single-MBID folders.
+- Song notes are named after the MP3 file name, without the extension.
+
+### Note format
+
+Song note:
+
+```markdown
+---
+artist-mbid:
+  - id1
+  - id2
+artist-name:
+  - Artist One
+  - Artist Two
+---
+Artist MBID(s): [[id1]]; [[id2]]
+Artist Name(s): [[id1|Artist One]]; [[id2|Artist Two]]
+```
+
+Artist note:
+
+```markdown
+---
+artist-mbid:
+  - id1
+artist-name:
+  - Artist One
+---
+Artist Name: Artist One
+Artist MBID: id1
+## Songs:
+* [[Song file name]]
+```
+
+### Details
+
+- **Existing files are never overwritten**, so it is safe to point it at a vault you already edit. Re-running fills in only what is missing. Notes already on disk are not updated, for example when you add songs later.
+- **Unresolved artists:** if MusicBrainz couldn't find some artists, you are offered the choice to use their MBID as the name. Choose No and press `m` to retry matching instead.
+- **Unique note names:** note names are unique across the whole vault so plain `[[links]]` resolve. If two songs share a file name (for example `01 Intro.mp3` in different albums), the later ones become `01 Intro (2)`, `01 Intro (3)` and so on.
+- **Safe file names:** characters that are invalid in file names or Obsidian links (`\ / : * ? " < > | # ^ [ ]`) are replaced with `_`. Special characters in artist names are quoted in the YAML front matter automatically.
+- **Very long folder names:** a song with many artists could exceed the 255-character path-component limit. Past about 200 characters the folder name keeps only as many MBIDs as fit. The note's front matter still lists every artist.
 
 ## How it works
 
