@@ -148,7 +148,8 @@ Press `g` once the scan has finished and artist names are matched to fill a fold
 
 1. Press `g`. If some artists have no name yet, you are asked whether to match names first. Press `g` again when matching finishes. Names already loaded from `mbid_tally.csv` count as matched.
 2. Type the destination folder (default: `mbid_vault` inside the scanned folder; relative paths are relative to the scanned folder).
-3. Press `Enter` or click **Generate**. A summary shows how many notes and folders were created or skipped.
+3. Optionally tick **Name folders and artist notes after the artist** (`F2` toggles it, or `Tab` to the checkbox and press `Space`). By default folders and artist notes are named by MBID.
+4. Press `Enter` or click **Generate**. A summary shows how many notes and folders were created or skipped. The dialog remembers your folder and checkbox choice for the rest of the session.
 
 ### Folder layout
 
@@ -162,12 +163,25 @@ Press `g` once the scan has finished and artist names are matched to fill a fold
 ```
 
 - Each artist gets a folder named by MBID containing an artist note named by MBID.
-- Songs with one artist go in that artist's folder. Songs with several artists go in a folder named by all their MBIDs joined with commas, in tag order. Artist notes for those artists still live in their own single-MBID folders.
+- Songs with one artist go in that artist's folder. Songs with several artists go in a folder named by all their MBIDs joined with commas, in tag order. Artist notes for those artists still live in their own single-artist folders.
 - Song notes are named after the MP3 file name, without the extension.
+
+With **Name folders and artist notes after the artist** ticked, every `<artist-mbid>` above becomes the artist's name instead, for example:
+
+```
+<destination>/
+├── Artist One/
+│   ├── Artist One.md
+│   └── Song A.md
+└── Artist One,Artist Two/
+    └── Song B.md
+```
+
+The front matter still lists both `artist-mbid` and `artist-name`, and the artist note still shows the MBID, so no information is lost. In the song notes, the MBID links point at the artist note and display the MBID, for example `[[Artist One|id1]]`.
 
 ### Note format
 
-Song note:
+Song note (MBID mode):
 
 ```markdown
 ---
@@ -202,7 +216,8 @@ Artist MBID: id1
 - **Existing files are never overwritten**, so it is safe to point it at a vault you already edit. Re-running fills in only what is missing. Notes already on disk are not updated, for example when you add songs later.
 - **Unresolved artists:** if MusicBrainz couldn't find some artists, you are offered the choice to use their MBID as the name. Choose No and press `m` to retry matching instead.
 - **Unique note names:** note names are unique across the whole vault so plain `[[links]]` resolve. If two songs share a file name (for example `01 Intro.mp3` in different albums), the later ones become `01 Intro (2)`, `01 Intro (3)` and so on.
-- **Safe file names:** characters that are invalid in file names or Obsidian links (`\ / : * ? " < > | # ^ [ ]`) are replaced with `_`. Special characters in artist names are quoted in the YAML front matter automatically.
+- **Artists with the same name:** in name mode, if two artists share a name (after cleaning), each gets the first 8 characters of its MBID appended, for example `Artist One (b16c0872)`, so their folders and notes stay separate.
+- **Safe file names:** characters that are invalid in file names or Obsidian links (`\ / : * ? " < > | # ^ [ ]`) are replaced with `_`, including in artist names used as folder names. Special characters in artist names are quoted in the YAML front matter automatically.
 - **Very long folder names:** a song with many artists could exceed the 255-character path-component limit. Past about 200 characters the folder name keeps only as many MBIDs as fit. The note's front matter still lists every artist.
 
 ## How it works

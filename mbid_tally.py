@@ -21,7 +21,8 @@ mbid_tally.py - Tally Artist MBIDs across every MP3 under the current directory.
 * Press "g" to fill a folder with Obsidian-style markdown notes: one note per
   song and one per artist, laid out as <folder>/<artist-mbid>/<song>.md
   (songs with several artists go in <mbid1>,<mbid2>/). Artist names must be
-  matched first.
+  matched first. An option names folders and artist notes after the artist's
+  name instead of the MBID.
 * If a previous mbid_tally.csv exists, its names are loaded at startup and you
   are offered the choice to use them instead of calling the API. Only MBIDs
   missing from the CSV need an API lookup.
@@ -46,7 +47,16 @@ from textual import events, work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Footer, Header, Input, Label, Static
+from textual.widgets import (
+    Button,
+    Checkbox,
+    DataTable,
+    Footer,
+    Header,
+    Input,
+    Label,
+    Static,
+)
 
 IGNORE_FILE = ".ndignore"
 
@@ -143,12 +153,33 @@ def link_alias(text: str) -> str:
     return " ".join(re.sub(r"[|\[\]]", " ", text).split())
 
 
-def build_vault(dest: Path, files, name_of, progress=None) -> Counter:
+def artist_labels(mbids, name_of, use_names: bool) -> dict[str, str]:
+    """
+    Map each MBID to the label used for its folder and artist note: the MBID
+    itself, or the (file-name-safe) artist name. If several artists share a
+    name, each gets its MBID's first 8 characters appended so they stay distinct.
+    """
+    mbids = sorted(set(mbids))
+    if not use_names:
+        return {m: m for m in mbids}
+    base = {m: safe_name(safe_name(" ".join(name_of(m).split()))[:100]) for m in mbids}
+    groups: dict[str, int] = {}
+    for b in base.values():
+        groups[b.lower()] = groups.get(b.lower(), 0) + 1
+    return {
+        m: b if groups[b.lower()] == 1 else f"{b} ({m[:8]})" for m, b in base.items()
+    }
+
+
+def build_vault(
+    dest: Path, files, name_of, progress=None, use_names: bool = False
+) -> Counter:
     """
     Write Obsidian notes under dest:
-        dest/<mbid>/<mbid>.md              artist note
-        dest/<mbid>/<song>.md              song by one artist
-        dest/<mbid1>,<mbid2>/<song>.md     song by several artists
+        dest/<label>/<label>.md              artist note
+        dest/<label>/<song>.md               song by one artist
+        dest/<label1>,<label2>/<song>.md     song by several artists
+    where <label> is the artist MBID, or the artist name when use_names is set.
     files: list of (relative mp3 path, [mbids]); name_of: mbid -> artist name.
     Existing files are never overwritten. Returns a Counter of statistics.
     """
@@ -156,7 +187,8 @@ def build_vault(dest: Path, files, name_of, progress=None) -> Counter:
     dest.mkdir(parents=True, exist_ok=True)
 
     # Note names must be unique across the vault so plain [[links]] resolve.
-    used = {m.lower() for _, mbids in files for m in mbids}
+    labels = artist_labels([m for _, mbids in files for m in mbids], name_of, use_names)
+    used = {label.lower() for label in labels.values()}
     artist_songs: dict[str, list[str]] = {}
     folders: set[str] = set()
 
@@ -167,6 +199,10 @@ def build_vault(dest: Path, files, name_of, progress=None) -> Counter:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8", newline="\n")
         stats[f"{kind}_created"] += 1
+
+    def wikilink(target: str, shown: str) -> str:
+        shown = link_alias(shown)
+        return f"[[{target}]]" if shown == target else f"[[{target}|{shown}]]"
 
     total = len(files)
     for i, (relpath, mbids) in enumerate(files, 1):
@@ -181,9 +217,9 @@ def build_vault(dest: Path, files, name_of, progress=None) -> Counter:
         # Folder name: the song's MBIDs joined by commas (trimmed if too long).
         keep: list[str] = []
         for m in mbids:
-            if keep and len(",".join(keep + [m])) > MAX_FOLDER_LEN:
+            if keep and len(",".join(keep + [labels[m]])) > MAX_FOLDER_LEN:
                 break
-            keep.append(m)
+            keep.append(labels[m])
         if len(keep) < len(mbids):
             stats["folders_trimmed"] += 1
         folder = ",".join(keep)
@@ -195,9 +231,11 @@ def build_vault(dest: Path, files, name_of, progress=None) -> Counter:
             + yaml_list("artist-mbid", mbids)
             + yaml_list("artist-name", names)
             + "---\n"
-            + "Artist MBID(s): " + "; ".join(f"[[{m}]]" for m in mbids) + "\n"
+            + "Artist MBID(s): "
+            + "; ".join(wikilink(labels[m], m) for m in mbids)
+            + "\n"
             + "Artist Name(s): "
-            + "; ".join(f"[[{m}|{link_alias(nm)}]]" for m, nm in zip(mbids, names))
+            + "; ".join(wikilink(labels[m], nm) for m, nm in zip(mbids, names))
             + "\n"
         )
         write_new(dest / folder / f"{note}.md", text, "songs")
@@ -218,8 +256,9 @@ def build_vault(dest: Path, files, name_of, progress=None) -> Counter:
             + "## Songs:\n"
             + "".join(f"* [[{s}]]\n" for s in sorted(songs, key=str.lower))
         )
-        folders.add(mbid)
-        write_new(dest / mbid / f"{mbid}.md", text, "artists")
+        label = labels[mbid]
+        folders.add(label)
+        write_new(dest / label / f"{label}.md", text, "artists")
 
     stats["folders"] = len(folders)
     return stats
@@ -387,11 +426,12 @@ class GenerateScreen(ModalScreen[None]):
     }
     #gdialog Label { width: 100%; margin-bottom: 1; }
     #gdialog Input { margin-bottom: 1; }
+    #use_names { border: none; height: 1; padding: 0; margin-bottom: 1; }
     #gresult { width: 100%; height: auto; min-height: 6; margin-bottom: 1; }
     #gbuttons { height: auto; align-horizontal: center; }
     #gbuttons Button { margin: 0 2; }
     """
-    BINDINGS = [("escape", "close", "Close")]
+    BINDINGS = [("escape", "close", "Close"), ("f2", "toggle_names", "Names/MBID")]
 
     def __init__(self, names: dict[str, str]) -> None:
         super().__init__()
@@ -403,13 +443,18 @@ class GenerateScreen(ModalScreen[None]):
             yield Label(
                 "[b]Generate Obsidian notes[/b]\n"
                 "One note per song and one per artist, laid out as\n"
-                "[dim]<folder>/<artist-mbid>/<song>.md[/dim]"
+                "[dim]<folder>/<artist>/<song>.md[/dim]"
             )
             yield Label("Destination folder:")
             yield Input(
                 value=str(self.app.vault_dir),
                 placeholder="Folder to fill with notes",
                 id="dest",
+            )
+            yield Checkbox(
+                "Name folders and artist notes after the artist (F2)",
+                value=self.app.vault_use_names,
+                id="use_names",
             )
             yield Static(
                 f"{len(self.app.files)} songs, {len(self.names)} artists.\n"
@@ -435,6 +480,10 @@ class GenerateScreen(ModalScreen[None]):
     def action_close(self) -> None:
         self.dismiss()
 
+    def action_toggle_names(self) -> None:
+        box = self.query_one("#use_names", Checkbox)
+        box.value = not box.value
+
     def start(self) -> None:
         if self.busy:
             return
@@ -452,11 +501,13 @@ class GenerateScreen(ModalScreen[None]):
         self.busy = True
         self.query_one("#go", Button).disabled = True
         result.update("Working...")
+        use_names = self.query_one("#use_names", Checkbox).value
         self.app.vault_dir = dest
-        self.run_build(dest)
+        self.app.vault_use_names = use_names
+        self.run_build(dest, use_names)
 
     @work(thread=True, exclusive=True, group="vault")
-    def run_build(self, dest: Path) -> None:
+    def run_build(self, dest: Path, use_names: bool) -> None:
         def progress(done: int, total: int) -> None:
             self.app.call_from_thread(
                 self.query_one("#gresult", Static).update,
@@ -464,7 +515,9 @@ class GenerateScreen(ModalScreen[None]):
             )
 
         try:
-            stats = build_vault(dest, list(self.app.files), self.names.__getitem__, progress)
+            stats = build_vault(
+                dest, list(self.app.files), self.names.__getitem__, progress, use_names
+            )
         except OSError as e:
             self.app.call_from_thread(self.finish, dest, None, str(e))
             return
@@ -535,6 +588,7 @@ class MBIDTally(App):
         self.random_limit = 5
         self.files: list[tuple[str, list[str]]] = []
         self.vault_dir = root / "mbid_vault"
+        self.vault_use_names = False
 
     def compose(self) -> ComposeResult:
         yield Header()
